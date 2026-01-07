@@ -1,0 +1,502 @@
+# INGESTION STATUS — LAST 14 DAYS (PRODUCTION)
+# =============================================
+from datetime import date
+import pandas as pd
+from snowflake.snowpark import Session
+import streamlit as st
+
+# --- PAGE SETUP ---
+st.set_page_config(layout="wide", page_title="Data Ingestion Status")
+
+# --- CUSTOM CSS STYLES ---
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
+* {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.main .block-container {
+    padding-top: 1rem;
+    padding-bottom: 1rem;
+    max-width: 100%;
+}
+
+.header-container {
+    background: linear-gradient(135deg, #1a2f4a 0%, #2d4a6f 100%);
+    border-radius: 10px;
+    padding: 16px 24px;
+    margin-bottom: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.header-left {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+}
+
+.header-title {
+    font-size: 20px;
+    font-weight: 700;
+    color: white;
+    margin: 0;
+}
+
+.header-stats {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(255,255,255,0.15);
+    padding: 6px 14px;
+    border-radius: 20px;
+    color: white;
+    font-size: 13px;
+}
+
+.header-stats-number {
+    font-weight: 700;
+    font-size: 16px;
+}
+
+.header-right {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+
+.legend-inline {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.legend-item {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: rgba(255,255,255,0.9);
+}
+
+.legend-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+}
+
+.user-badge {
+    font-size: 11px;
+    background: rgba(255,255,255,0.2);
+    padding: 5px 12px;
+    border-radius: 15px;
+    color: white;
+}
+
+.header-cell {
+    font-size: 11px;
+    font-weight: 600;
+    color: #ecf0f1;
+    text-transform: uppercase;
+    text-align: center;
+    letter-spacing: 0.3px;
+    padding: 10px 0;
+}
+
+.header-cell-left {
+    font-size: 11px;
+    font-weight: 600;
+    color: #ecf0f1;
+    text-transform: uppercase;
+    text-align: left;
+    padding: 10px 0;
+}
+
+.table-name-cell {
+    font-size: 12px;
+    font-weight: 600;
+    color: #ffffff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-top: 4px;
+}
+
+.date-cell {
+    font-size: 11px;
+    color: #bdc3c7;
+    text-align: center;
+    padding-top: 4px;
+}
+
+.status-box {
+    width: 28px;
+    height: 28px;
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 700;
+    color: white;
+    margin: 0 auto;
+    cursor: pointer;
+    transition: transform 0.1s ease;
+}
+
+.status-box:hover {
+    transform: scale(1.1);
+}
+
+.status-completed { background: #27ae60; }
+.status-skipped { background: #f39c12; color: #fff; }
+.status-failed { background: #e74c3c; }
+
+.details-inline {
+    font-size: 10px;
+    color: #bdc3c7;
+    padding: 4px 0 6px 50px;
+    background: #1a1a2e;
+    border-bottom: 1px solid #2d2d44;
+    margin-left: 0;
+}
+
+.details-inline b {
+    color: #7f8fa6;
+    font-weight: 600;
+}
+
+.details-inline span {
+    color: #dcdde1;
+}
+
+.details-inline .not-available {
+    color: #95a5a6;
+    font-style: italic;
+}
+
+.footer-bar {
+    background: #2c3e50;
+    border-radius: 6px;
+    padding: 12px 16px;
+    margin-top: 12px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.warning-inline {
+    font-size: 11px;
+    color: #f39c12;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+div[data-testid="stCheckbox"] { margin: 0; padding: 0; }
+div[data-testid="stCheckbox"] > label { margin: 0; }
+div[data-testid="stToggle"] { margin: 0; padding: 0; }
+div[data-testid="stToggle"] > label > div { margin: 0; }
+div[data-testid="stSelectbox"] { margin-top: -8px; }
+
+.stSelectbox > div > div { font-size: 12px; }
+
+div[data-testid="stHorizontalBlock"] {
+    align-items: center;
+}
+
+.header-row-bg {
+    background: #2c3e50;
+    border-radius: 6px;
+    padding: 4px 0;
+    margin-bottom: 8px;
+}
+
+.separator-line {
+    border-bottom: 1px solid #3d3d5c;
+    margin: 0;
+}
+</style>
+""", unsafe_allow_html=True)
+
+# --- STATE INITIALIZATION ---
+if "last_action" not in st.session_state:
+    st.session_state.last_action = None
+if "approved_tables" not in st.session_state:
+    st.session_state.approved_tables = {}
+
+# --- SNOWFLAKE SESSION ---
+session = Session.builder.getOrCreate()
+
+# --- Capture current user's email ---
+user_info = st.user
+user_email = user_info.get("email") if user_info else None
+
+# =========================
+# FETCH DATA FROM SNOWFLAKE
+# =========================
+df = session.sql("""
+    SELECT TABLE_NAME, FIRST_RUN_DATE, RUN_DATE, RUN_STATUS
+    FROM DB_CORE_PRD.PSG.VW_NEW_INGESTION_STATUS_LAST_14_DAYS
+""").to_pandas()
+
+df["RUN_DATE"] = pd.to_datetime(df["RUN_DATE"]).dt.date
+df["FIRST_RUN_DATE"] = pd.to_datetime(df["FIRST_RUN_DATE"]).dt.date
+
+dates = sorted(df["RUN_DATE"].unique())
+tables = sorted(df["TABLE_NAME"].unique())
+
+matrix = (
+    df.pivot(index="TABLE_NAME", columns="RUN_DATE", values="RUN_STATUS")
+      .reindex(index=tables, columns=dates)
+      .fillna("Yellow")
+)
+
+first_run_map = (
+    df[["TABLE_NAME", "FIRST_RUN_DATE"]]
+      .drop_duplicates("TABLE_NAME")
+      .set_index("TABLE_NAME")["FIRST_RUN_DATE"]
+      .to_dict()
+)
+
+# --- PROJECT MAP ---
+proj_df = session.sql("""
+    SELECT TABLE_INTERFACE_NAME, PROJECT, SOURCE_SYSTEM
+    FROM DB_CORE_PRD.BACKUP_OPS.CORE_INGESTION_MAPPING
+""").to_pandas()
+
+project_map = (
+    proj_df[["TABLE_INTERFACE_NAME", "PROJECT"]]
+    .drop_duplicates("TABLE_INTERFACE_NAME")
+    .set_index("TABLE_INTERFACE_NAME")["PROJECT"]
+    .to_dict()
+)
+
+# =========================
+# SORTING FUNCTIONS
+# =========================
+def sort_by_project(t):
+    p = project_map.get(t)
+    return (0, str(p).upper(), t) if pd.notna(p) and p else (1, "ZZZ", t)
+
+def sort_by_table_name(t):
+    return t.upper()
+
+def sort_by_first_run(t, reverse=False):
+    frd = first_run_map.get(t)
+    if pd.notna(frd):
+        return pd.to_datetime(frd)
+    return pd.Timestamp.max if not reverse else pd.Timestamp.min
+
+# Default sort by project
+tables = sorted(tables, key=sort_by_project)
+
+# =========================
+# HEADER
+# =========================
+header_html = """
+<div class="header-container">
+    <div class="header-left">
+        <h1 class="header-title">📊 Data Ingestion Status</h1>
+        <div class="header-stats">
+            <span class="header-stats-number">""" + str(len(tables)) + """</span>
+            <span>Tables</span>
+        </div>
+    </div>
+    <div class="header-right">
+        <div class="legend-inline">
+            <div class="legend-item">
+                <div class="legend-dot" style="background:#27ae60;"></div>
+                <span>Completed</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-dot" style="background:#f39c12;"></div>
+                <span>Skipped</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-dot" style="background:#e74c3c;"></div>
+                <span>Failed</span>
+            </div>
+        </div>
+        <div class="user-badge">👤 """ + str(user_email) + """</div>
+    </div>
+</div>
+"""
+st.markdown(header_html, unsafe_allow_html=True)
+
+# --- SORT CONTROL ---
+col_sort, col_space = st.columns([1, 4])
+with col_sort:
+    sort_order = st.selectbox(
+        "Sort by",
+        ["Project (Default)", "Table Name A-Z", "Table Name Z-A", "First Run ↑", "First Run ↓"],
+        label_visibility="collapsed"
+    )
+
+# Apply sorting
+if sort_order == "Project (Default)":
+    tables = sorted(tables, key=sort_by_project)
+elif sort_order == "Table Name A-Z":
+    tables = sorted(tables, key=sort_by_table_name)
+elif sort_order == "Table Name Z-A":
+    tables = sorted(tables, key=sort_by_table_name, reverse=True)
+elif sort_order == "First Run ↑":
+    tables = sorted(tables, key=lambda t: sort_by_first_run(t, False))
+elif sort_order == "First Run ↓":
+    tables = sorted(tables, key=lambda t: sort_by_first_run(t, True), reverse=True)
+
+# =========================
+# COLUMN WIDTHS
+# =========================
+col_widths = [0.03, 0.16, 0.05] + [0.04] * len(dates) + [0.03]
+
+# =========================
+# GRID HEADER ROW
+# =========================
+st.markdown('<div class="header-row-bg">', unsafe_allow_html=True)
+hdr = st.columns(col_widths, gap="small")
+hdr[0].markdown("<div class='header-cell'>▼</div>", unsafe_allow_html=True)
+hdr[1].markdown("<div class='header-cell-left'>Table Name</div>", unsafe_allow_html=True)
+hdr[2].markdown("<div class='header-cell'>1st Run</div>", unsafe_allow_html=True)
+for i, d in enumerate(dates):
+    formatted_date = pd.to_datetime(d).strftime("%d-%b")
+    hdr[i + 3].markdown("<div class='header-cell'>" + formatted_date + "</div>", unsafe_allow_html=True)
+hdr[-1].markdown("<div class='header-cell'>✓</div>", unsafe_allow_html=True)
+st.markdown('</div>', unsafe_allow_html=True)
+
+st.markdown('<div class="separator-line"></div>', unsafe_allow_html=True)
+
+# =========================
+# RENDER DATA GRID
+# =========================
+latest = dates[-1]
+
+for i, tbl in enumerate(tables):
+    row = st.columns(col_widths, gap="small")
+    
+    # 0) Expand toggle - DEFAULT EXPANDED
+    with row[0]:
+        expand = st.toggle(" ", key="expand_" + str(i) + "_" + tbl, value=True, label_visibility="collapsed")
+    
+    # 1) Table name
+    row[1].markdown("<div class='table-name-cell'>" + tbl + "</div>", unsafe_allow_html=True)
+
+    # 2) First run date
+    frd = first_run_map.get(tbl)
+    if frd is not None and pd.notna(frd):
+        fr_txt = pd.to_datetime(frd).strftime("%d-%b")
+    else:
+        fr_txt = "—"
+    row[2].markdown("<div class='date-cell'>" + fr_txt + "</div>", unsafe_allow_html=True)
+
+    # 3) Status boxes
+    status_map = {
+        "Green": ("status-completed", "C", "Completed"),
+        "Yellow": ("status-skipped", "S", "Skipped"),
+        "Red": ("status-failed", "F", "Failed")
+    }
+
+    for j, d in enumerate(dates):
+        status = matrix.loc[tbl, d]
+        css_class, letter, status_text = status_map.get(status, ("", "?", "Unknown"))
+        tooltip = status_text
+        row[j + 3].markdown(
+            "<div class='status-box " + css_class + "' title='" + tooltip + "'>" + letter + "</div>",
+            unsafe_allow_html=True
+        )
+
+    # 4) Approval checkbox
+    with row[-1]:
+        checked = st.checkbox("", key="approve_" + str(i) + "_" + tbl, label_visibility="collapsed")
+
+    if checked:
+        st.session_state.approved_tables[tbl] = latest
+    else:
+        st.session_state.approved_tables.pop(tbl, None)
+
+    # --- EXPANDED DETAILS ---
+    if expand:
+        details = proj_df.loc[proj_df["TABLE_INTERFACE_NAME"] == tbl, ["PROJECT", "SOURCE_SYSTEM"]]
+        if not details.empty:
+            proj = details.iloc[0]["PROJECT"]
+            src = details.iloc[0]["SOURCE_SYSTEM"]
+            
+            if pd.isna(proj) or proj is None or str(proj).strip() == "":
+                proj_display = "<span class='not-available'>Not Available</span>"
+            else:
+                proj_display = "<span>" + str(proj) + "</span>"
+            
+            if pd.isna(src) or src is None or str(src).strip() == "":
+                src_display = "<span class='not-available'>Not Available</span>"
+            else:
+                src_display = "<span>" + str(src) + "</span>"
+            
+            st.markdown(
+                "<div class='details-inline'><b>Project:</b> " + proj_display + " &nbsp;|&nbsp; <b>Source:</b> " + src_display + "</div>",
+                unsafe_allow_html=True
+            )
+        else:
+            st.markdown(
+                "<div class='details-inline'><b>Project:</b> <span class='not-available'>Not Available</span> &nbsp;|&nbsp; <b>Source:</b> <span class='not-available'>Not Available</span></div>",
+                unsafe_allow_html=True
+            )
+
+# =========================
+# FOOTER
+# =========================
+footer_html = """
+<div class="footer-bar">
+    <span class="warning-inline">⚠️ Approval records your email</span>
+</div>
+"""
+st.markdown(footer_html, unsafe_allow_html=True)
+
+col_btn1, col_btn2, col_spacer = st.columns([1, 1, 4])
+
+with col_btn1:
+    if st.button("✅ Submit Approved", type="primary", use_container_width=True):
+        submitted_batch = []
+        for tbl_name, run_date in st.session_state.approved_tables.items():
+            insert_sql = """
+                INSERT INTO DB_CORE_PRD.PSG.OPS_TEAM_STATIC_INTERFACE_TABLE
+                (TABLE_NAME, RUN_DATE, STATUS, SUBMITTED_BY, APPROVED_AT)
+                VALUES ('""" + str(tbl_name) + """', '""" + str(run_date) + """', 'ACCEPTED', '""" + str(user_email) + """', CURRENT_TIMESTAMP())
+            """
+            session.sql(insert_sql).collect()
+            submitted_batch.append((tbl_name, run_date, 'ACCEPTED'))
+
+        st.session_state.last_action = submitted_batch
+        st.success("✅ Inserted " + str(len(submitted_batch)) + " approved entries.")
+        st.session_state.approved_tables.clear()
+
+with col_btn2:
+    if st.session_state.last_action:
+        if st.button("↩️ Undo", use_container_width=True):
+            for tbl_name, run_date, status in st.session_state.last_action:
+                undo_sql = """
+                    DELETE FROM DB_CORE_PRD.PSG.OPS_TEAM_STATIC_INTERFACE_TABLE
+                    WHERE (TABLE_NAME, RUN_DATE, STATUS) IN (
+                        SELECT TABLE_NAME, RUN_DATE, STATUS
+                        FROM (
+                            SELECT TABLE_NAME, RUN_DATE, STATUS,
+                                   ROW_NUMBER() OVER (
+                                       PARTITION BY TABLE_NAME, RUN_DATE, STATUS
+                                       ORDER BY RUN_DATE DESC
+                                   ) AS RN
+                            FROM DB_CORE_PRD.PSG.OPS_TEAM_STATIC_INTERFACE_TABLE
+                            WHERE TABLE_NAME = '""" + str(tbl_name) + """'
+                              AND RUN_DATE   = '""" + str(run_date) + """'
+                              AND STATUS     = '""" + str(status) + """'
+                        )
+                        WHERE RN = 1
+                    );
+                """
+                session.sql(undo_sql).collect()
+            st.success("✅ Undid last action for " + str(len(st.session_state.last_action)) + " table(s).")
+            st.session_state.last_action = None
